@@ -222,30 +222,54 @@ func precedingIDs(tx *Transaction) []string {
 type fetcher struct {
 	nc *client.Client
 	mu sync.Mutex
+	// calls are the fetches started, by record type and ID, so a record two
+	// tasks ask for at once, such as a currency that's both the
+	// transaction's and the subsidiary's, is requested only once.
+	calls map[string]*fetchCall
+}
+
+// fetchCall is one record fetch, shared by the tasks that ask for it.
+type fetchCall struct {
+	done chan struct{}
+	err  error
 }
 
 // fetchInto loads the referenced record into the index, unless the reference
-// is empty or the record was already loaded. Two tasks may ask for the same
-// record at once, such as a currency that's both the transaction's and the
-// subsidiary's; both fetch it, and the result is the same.
+// is empty or the record was already loaded or is being loaded, in which
+// case it waits for that fetch and returns its error.
 func (f *fetcher) fetchInto(ctx context.Context, recordType string, ref *Ref, index map[string]json.RawMessage) error {
 	if ref == nil || ref.ID == "" {
 		return nil
 	}
+	key := recordType + "/" + ref.ID
 	f.mu.Lock()
-	_, ok := index[ref.ID]
-	f.mu.Unlock()
-	if ok {
-		return nil
+	if c, ok := f.calls[key]; ok {
+		f.mu.Unlock()
+		select {
+		case <-c.done:
+			return c.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	if f.calls == nil {
+		f.calls = make(map[string]*fetchCall)
+	}
+	c := &fetchCall{done: make(chan struct{})}
+	f.calls[key] = c
+	f.mu.Unlock()
+
 	var data json.RawMessage
-	if err := f.nc.GetRecord(ctx, recordType, ref.ID, false, &data); err != nil {
-		return fmt.Errorf("fetching %s %s: %w", recordType, ref.ID, err)
-	}
+	err := f.nc.GetRecord(ctx, recordType, ref.ID, false, &data)
 	f.mu.Lock()
-	index[ref.ID] = data
+	if err != nil {
+		c.err = fmt.Errorf("fetching %s %s: %w", recordType, ref.ID, err)
+	} else {
+		index[ref.ID] = data
+	}
 	f.mu.Unlock()
-	return nil
+	close(c.done)
+	return c.err
 }
 
 // records holds the typed versions of the records in a bundle.

@@ -98,3 +98,15 @@ func TestFetchInvoiceRelatedRecordError(t *testing.T) {
 	_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
 	assert.ErrorContains(t, err, "fetching salestaxitem 6")
 }
+
+func TestFetchInvoiceSharedCurrencyOnce(t *testing.T) {
+	records := fetchRecords()
+	records["subsidiary/20"] = `{"id":"20","currency":{"id":"1"}}`
+	f, nc := newFakeNetSuite(t, records)
+
+	b, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+	require.NoError(t, err)
+
+	assert.Len(t, b.Currencies, 1)
+	assert.Equal(t, 1, f.calls["/services/rest/record/v1/currency/1"], "a currency that's both the transaction's and the subsidiary's is fetched once")
+}
