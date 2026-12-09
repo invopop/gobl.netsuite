@@ -18,12 +18,16 @@ import (
 // at once.
 type fakeNetSuite struct {
 	records map[string]string
-	delay   time.Duration
+	// query is the response to any SuiteQL query.
+	query string
+	delay time.Duration
 
 	mu      sync.Mutex
 	calls   map[string]int
 	active  int
 	maxSeen int
+	// invoices counts the invoice requests running, and the most at once.
+	invoices, maxInvoices int
 }
 
 func (f *fakeNetSuite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,13 +35,25 @@ func (f *fakeNetSuite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls[r.URL.Path]++
 	f.active++
 	f.maxSeen = max(f.maxSeen, f.active)
+	invoice := strings.Contains(r.URL.Path, "/record/v1/invoice/")
+	if invoice {
+		f.invoices++
+		f.maxInvoices = max(f.maxInvoices, f.invoices)
+	}
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
 		f.active--
+		if invoice {
+			f.invoices--
+		}
 		f.mu.Unlock()
 	}()
 	time.Sleep(f.delay)
+	if r.URL.Path == "/services/rest/query/v1/suiteql" {
+		_, _ = w.Write([]byte(f.query))
+		return
+	}
 	body, ok := f.records[strings.TrimPrefix(r.URL.Path, "/services/rest/record/v1/")]
 	if !ok {
 		http.Error(w, `{"title":"Not Found"}`, http.StatusNotFound)
@@ -109,4 +125,22 @@ func TestFetchInvoiceSharedCurrencyOnce(t *testing.T) {
 
 	assert.Len(t, b.Currencies, 1)
 	assert.Equal(t, 1, f.calls["/services/rest/record/v1/currency/1"], "a currency that's both the transaction's and the subsidiary's is fetched once")
+}
+
+func TestFetchCreditMemoPrecedingInvoices(t *testing.T) {
+	records := fetchRecords()
+	records["creditmemo/7"] = `{"id":"7","entity":{"id":"10"},"subsidiary":{"id":"20"},"currency":{"id":"1"},
+		"apply":{"items":[{"apply":true,"doc":{"id":"1"}},{"apply":true,"doc":{"id":"2"}},{"apply":true,"doc":{"id":"3"}},{"apply":true,"doc":{"id":"4"}}]}}`
+	for _, id := range []string{"2", "3", "4"} {
+		records["invoice/"+id] = `{"id":"` + id + `"}`
+	}
+	f, nc := newFakeNetSuite(t, records)
+	f.query = `{"items":[{"id":"1","type":"CustInvc"},{"id":"2","type":"CustInvc"},{"id":"3","type":"CustInvc"},{"id":"4","type":"CustInvc"}],"hasMore":false}`
+
+	b, err := netsuite.FetchCreditMemo(t.Context(), nc, "7")
+	require.NoError(t, err)
+
+	assert.Len(t, b.Related, 4)
+	assert.Greater(t, f.maxInvoices, 1, "the preceding invoices are fetched at the same time")
+	assert.LessOrEqual(t, f.maxSeen, 3, "at most three requests at once, across all tasks")
 }

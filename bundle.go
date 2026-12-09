@@ -77,15 +77,15 @@ func fetchTransaction(ctx context.Context, nc *client.Client, recordType, id str
 	}
 
 	// The other records only depend on the transaction, so they're fetched
-	// at the same time. Each task writes its own field of the bundle, and
+	// at the same time, with at most fetchConcurrency requests at once
+	// across all tasks. Each task writes its own field of the bundle, and
 	// the shared indexes are guarded by f.
-	f := &fetcher{nc: nc}
+	f := newFetcher(nc)
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(fetchConcurrency)
 
 	if tx.Entity != nil {
 		g.Go(func() error {
-			if err := nc.GetRecord(gctx, "customer", tx.Entity.ID, true, &b.Customer); err != nil {
+			if err := f.get(gctx, "customer", tx.Entity.ID, true, &b.Customer); err != nil {
 				return fmt.Errorf("fetching customer %s: %w", tx.Entity.ID, err)
 			}
 			return nil
@@ -100,7 +100,7 @@ func fetchTransaction(ctx context.Context, nc *client.Client, recordType, id str
 	})
 	if tx.Subsidiary != nil {
 		g.Go(func() error {
-			if err := nc.GetRecord(gctx, "subsidiary", tx.Subsidiary.ID, true, &b.Subsidiary); err != nil {
+			if err := f.get(gctx, "subsidiary", tx.Subsidiary.ID, true, &b.Subsidiary); err != nil {
 				return fmt.Errorf("fetching subsidiary %s: %w", tx.Subsidiary.ID, err)
 			}
 			sub := new(Subsidiary)
@@ -172,12 +172,18 @@ func fetchPrecedingInvoices(ctx context.Context, f *fetcher, tx *Transaction, b 
 			return fmt.Errorf("invalid transaction ID %q", id)
 		}
 	}
-	res, err := f.nc.Query(ctx, fmt.Sprintf(
-		"SELECT id, type FROM transaction WHERE id IN (%s)", strings.Join(ids, ", ")), 0, 0)
+	var res *client.QueryResult
+	err := f.limit(ctx, func() error {
+		var err error
+		res, err = f.nc.Query(ctx, fmt.Sprintf(
+			"SELECT id, type FROM transaction WHERE id IN (%s)", strings.Join(ids, ", ")), 0, 0)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("finding preceding transaction types: %w", err)
 	}
 	b.Related = make(map[string]json.RawMessage)
+	g, gctx := errgroup.WithContext(ctx)
 	for _, item := range res.Items {
 		row := struct {
 			ID   string `json:"id"`
@@ -189,11 +195,11 @@ func fetchPrecedingInvoices(ctx context.Context, f *fetcher, tx *Transaction, b 
 		if !strings.EqualFold(row.Type, transactionTypeInvoice) {
 			continue
 		}
-		if err := f.fetchInto(ctx, RecordTypeInvoice, &Ref{ID: row.ID}, b.Related); err != nil {
-			return err
-		}
+		g.Go(func() error {
+			return f.fetchInto(gctx, RecordTypeInvoice, &Ref{ID: row.ID}, b.Related)
+		})
 	}
-	return nil
+	return g.Wait()
 }
 
 // precedingIDs lists the IDs of the transactions a transaction was created
@@ -221,11 +227,35 @@ func precedingIDs(tx *Transaction) []string {
 // fetcher loads records into a bundle's indexes, from several goroutines.
 type fetcher struct {
 	nc *client.Client
-	mu sync.Mutex
+	// sem holds a place for each request running, up to fetchConcurrency.
+	sem chan struct{}
+	mu  sync.Mutex
 	// calls are the fetches started, by record type and ID, so a record two
 	// tasks ask for at once, such as a currency that's both the
 	// transaction's and the subsidiary's, is requested only once.
 	calls map[string]*fetchCall
+}
+
+func newFetcher(nc *client.Client) *fetcher {
+	return &fetcher{nc: nc, sem: make(chan struct{}, fetchConcurrency)}
+}
+
+// limit runs a request once fewer than fetchConcurrency are running.
+func (f *fetcher) limit(ctx context.Context, req func() error) error {
+	select {
+	case f.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-f.sem }()
+	return req()
+}
+
+// get loads a record, within the limit of requests at once.
+func (f *fetcher) get(ctx context.Context, recordType, id string, expand bool, out any) error {
+	return f.limit(ctx, func() error {
+		return f.nc.GetRecord(ctx, recordType, id, expand, out)
+	})
 }
 
 // fetchCall is one record fetch, shared by the tasks that ask for it.
@@ -260,7 +290,7 @@ func (f *fetcher) fetchInto(ctx context.Context, recordType string, ref *Ref, in
 	f.mu.Unlock()
 
 	var data json.RawMessage
-	err := f.nc.GetRecord(ctx, recordType, ref.ID, false, &data)
+	err := f.get(ctx, recordType, ref.ID, false, &data)
 	f.mu.Lock()
 	if err != nil {
 		c.err = fmt.Errorf("fetching %s %s: %w", recordType, ref.ID, err)
