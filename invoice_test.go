@@ -312,19 +312,42 @@ func TestCheckTotals(t *testing.T) {
 		require.Len(t, res.Warnings, 2)
 		assert.Equal(t, "transaction.taxTotal", res.Warnings[0].Path)
 		assert.Contains(t, res.Warnings[0].Message, "netsuite 197.55, gobl 197.54")
+		require.NotNil(t, res.Invoice.Totals.Rounding)
+		assert.Equal(t, "0.01", res.Invoice.Totals.Rounding.String(), "the payable is netsuite's total")
+		assert.Equal(t, "1673.42", res.Invoice.Totals.Payable.String())
+	})
+
+	t.Run("tax rounded per line", func(t *testing.T) {
+		// Three lines of 266.40 at 19% have 50.616 tax each: NetSuite rounds
+		// each to 50.62, 151.86 in all, while 799.20 at 19% is 151.85.
+		b := basicBundle(t)
+		modify(t, &b.Transaction, func(m map[string]any) {
+			m["taxTotal"] = 630.01
+			m["total"] = 3630.01
+		})
+		res, err := netsuite.ImportInvoice(b)
+		require.NoError(t, err)
+		calculate(t, res)
+		require.NoError(t, res.CheckTotals())
+		require.NotNil(t, res.Invoice.Totals.Rounding)
+		assert.Equal(t, "0.01", res.Invoice.Totals.Rounding.String())
+		assert.Equal(t, "630.00", res.Invoice.Totals.Tax.String(), "the tax stays GOBL's")
+		assert.Equal(t, "3630.01", res.Invoice.Totals.Payable.String())
+		require.NoError(t, res.CheckTotals(), "checking again changes nothing")
+		assert.Equal(t, "0.01", res.Invoice.Totals.Rounding.String())
 	})
 
 	t.Run("header discount rounding beyond tolerance", func(t *testing.T) {
 		b := loadBundle(t, "examples/netsuite/invoice_header_discount_mixed.json")
 		modify(t, &b.Transaction, func(m map[string]any) {
-			// Five tax codes allow up to 0.05.
-			m["taxTotal"] = 197.60
-			m["total"] = 1673.47
+			// Five tax codes and the lines allow a few subunits, not 0.50.
+			m["taxTotal"] = 198.04
+			m["total"] = 1673.91
 		})
 		res, err := netsuite.ImportInvoice(b)
 		require.NoError(t, err)
 		calculate(t, res)
-		assert.ErrorContains(t, res.CheckTotals(), "taxTotal: netsuite 197.60, gobl 197.54")
+		assert.ErrorContains(t, res.CheckTotals(), "taxTotal: netsuite 198.04, gobl 197.54")
 	})
 
 	t.Run("not calculated", func(t *testing.T) {

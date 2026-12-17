@@ -21,7 +21,7 @@ Credit memos refer to the invoices they were created from (`createdFrom`) or app
 
 Not converted yet, reported as unmapped and so causing the totals check to fail: shipping costs, markup and payment lines, and discounts applied after tax.
 
-**Header discount rounding:** with a header discount across several tax rates, NetSuite rounds the tax of the lines and of the discount separately, so its tax total can differ by up to a cent per rate from the tax of the net base calculated by GOBL. `CheckTotals` accepts these differences, reporting them in `Result.Warnings`.
+**Tax rounding:** NetSuite's legacy tax rounds the tax of each line, and of a header discount for each rate, before adding them up, while GOBL calculates the tax of each rate on its net base. NetSuite's tax total can so differ by up to half a cent per line, and a cent per rate a header discount is shared between. `CheckTotals` accepts these differences, reporting them in `Result.Warnings`, and sets the difference in totals as the invoice's payable rounding (`totals.rounding`, BT-114 in UBL and CII), so the amount due is NetSuite's. The tax stays GOBL's, within EN 16931's tolerance of one unit per rate (BR-CO-17).
 
 **Received invoices:** GOBL invoices received from suppliers can be exported as NetSuite **vendor bills**, or **vendor credits** for credit notes, with `ExportPurchase`. See [Purchases](#purchases).
 
@@ -67,8 +67,12 @@ if err := env.Validate(); err != nil {
 	return err
 }
 
-// Compare the GOBL totals with those calculated by NetSuite.
+// Compare the GOBL totals with those calculated by NetSuite. An accepted
+// difference becomes the payable rounding, so calculate the envelope again.
 if err := res.CheckTotals(); err != nil {
+	return err
+}
+if err := env.Calculate(); err != nil {
 	return err
 }
 ```
@@ -77,7 +81,7 @@ The `Result` also provides:
 
 - `Source`: the bundle the invoice was converted from.
 - `Unmapped`: source data that was not converted, such as custom fields (`custbody*`, `custcol*`) or unsupported line types.
-- `Warnings`: differences with NetSuite's totals accepted by `CheckTotals`.
+- `Warnings`: differences with NetSuite's totals accepted by `CheckTotals`, which become the invoice's payable rounding.
 - `Mapping`: the effective mapping used, after merging presets and mappings.
 
 ### Mappings

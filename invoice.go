@@ -366,11 +366,15 @@ func (r *Result) CheckTotals() error {
 	if err != nil {
 		return fmt.Errorf("invoice discountTotal: %w", err)
 	}
-	// NetSuite rounds the tax of a header discount separately from the tax
-	// of the lines for each rate, so the tax can differ from GOBL's, which is
-	// calculated on the net base, by up to one subunit per rate.
+	// NetSuite's legacy tax rounds the tax of each line, and of a header
+	// discount for each rate, before adding them up, while GOBL calculates
+	// each rate's tax on its net base. The tax can so differ by up to half a
+	// subunit per line or discount, and one per rate a header discount was
+	// shared between. The difference becomes the invoice's payable rounding,
+	// so the amount due is NetSuite's.
 	exp := r.Invoice.Currency.Def().Subunits
-	tolerance := num.MakeAmount(int64(r.headerDiscountRates), exp)
+	rounded := len(r.Invoice.Lines) + len(r.Invoice.Discounts) + len(r.Invoice.Charges)
+	tolerance := num.MakeAmount(int64(r.headerDiscountRates+(rounded+1)/2), exp)
 
 	var diffs []string
 	for _, c := range []struct {
@@ -396,7 +400,7 @@ func (r *Result) CheckTotals() error {
 		if diff.Compare(c.tolerance) <= 0 {
 			r.Warnings = append(r.Warnings, &Notice{
 				Path: "transaction." + c.name,
-				Message: fmt.Sprintf("netsuite %s, gobl %s: header discount tax rounded separately by netsuite",
+				Message: fmt.Sprintf("netsuite %s, gobl %s: tax rounded per line by netsuite",
 					want, c.actual),
 			})
 			continue
@@ -405,6 +409,34 @@ func (r *Result) CheckTotals() error {
 	}
 	if len(diffs) > 0 {
 		return fmt.Errorf("totals differ from netsuite: %s", strings.Join(diffs, "; "))
+	}
+	return r.roundPayable()
+}
+
+// roundPayable sets the invoice's rounding to the difference between
+// NetSuite's total and GOBL's, accepted by CheckTotals, so the payable amount
+// is the one NetSuite bills, and calculates the invoice again. An envelope
+// holding the invoice needs calculating again too.
+func (r *Result) roundPayable() error {
+	t := r.Invoice.Totals
+	want, err := r.money(r.records.transaction.Total)
+	if err != nil {
+		return fmt.Errorf("invoice total: %w", err)
+	}
+	diff := want.Subtract(t.TotalWithTax)
+	if diff.IsZero() {
+		if t.Rounding != nil {
+			t.Rounding = nil
+			return r.Invoice.Calculate()
+		}
+		return nil
+	}
+	if t.Rounding != nil && t.Rounding.Equals(diff) {
+		return nil
+	}
+	t.Rounding = &diff
+	if err := r.Invoice.Calculate(); err != nil {
+		return fmt.Errorf("calculating with the rounding: %w", err)
 	}
 	return nil
 }
