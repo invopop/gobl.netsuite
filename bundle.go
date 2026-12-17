@@ -103,6 +103,9 @@ func fetchTransaction(ctx context.Context, nc *client.Client, recordType, id str
 			if err := f.get(gctx, "subsidiary", tx.Subsidiary.ID, true, &b.Subsidiary); err != nil {
 				return fmt.Errorf("fetching subsidiary %s: %w", tx.Subsidiary.ID, err)
 			}
+			if err := f.expandMainAddress(gctx, tx.Subsidiary.ID, b); err != nil {
+				return fmt.Errorf("fetching subsidiary %s address: %w", tx.Subsidiary.ID, err)
+			}
 			sub := new(Subsidiary)
 			if err := json.Unmarshal(b.Subsidiary, sub); err != nil {
 				return fmt.Errorf("parsing subsidiary %s: %w", tx.Subsidiary.ID, err)
@@ -256,6 +259,43 @@ func (f *fetcher) get(ctx context.Context, recordType, id string, expand bool, o
 	return f.limit(ctx, func() error {
 		return f.nc.GetRecord(ctx, recordType, id, expand, out)
 	})
+}
+
+// expandMainAddress replaces the subsidiary's mainAddress, which NetSuite
+// gives only as a link, with the address itself, so the supplier has one
+// and rules see it in $src.
+func (f *fetcher) expandMainAddress(ctx context.Context, id string, b *Bundle) error {
+	var rec map[string]json.RawMessage
+	if err := json.Unmarshal(b.Subsidiary, &rec); err != nil {
+		return err
+	}
+	raw, ok := rec["mainAddress"]
+	if !ok || !linkOnly(raw) {
+		return nil
+	}
+	var addr json.RawMessage
+	if err := f.limit(ctx, func() error {
+		return f.nc.GetSubrecord(ctx, "subsidiary", id, "mainAddress", &addr)
+	}); err != nil {
+		return err
+	}
+	rec["mainAddress"] = addr
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	b.Subsidiary = data
+	return nil
+}
+
+// linkOnly reports whether a subrecord holds nothing but its links.
+func linkOnly(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	delete(fields, "links")
+	return len(fields) == 0
 }
 
 // fetchCall is one record fetch, shared by the tasks that ask for it.
