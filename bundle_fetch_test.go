@@ -1,6 +1,7 @@
 package netsuite_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,7 +21,9 @@ type fakeNetSuite struct {
 	records map[string]string
 	// query is the response to any SuiteQL query.
 	query string
-	delay time.Duration
+	// queries are the SuiteQL queries received, with their URL query.
+	queries []string
+	delay   time.Duration
 
 	mu      sync.Mutex
 	calls   map[string]int
@@ -51,6 +54,10 @@ func (f *fakeNetSuite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	time.Sleep(f.delay)
 	if r.URL.Path == "/services/rest/query/v1/suiteql" {
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.queries = append(f.queries, r.URL.RawQuery+" "+string(body))
+		f.mu.Unlock()
 		_, _ = w.Write([]byte(f.query))
 		return
 	}
@@ -156,7 +163,12 @@ func TestFetchInvoiceSubsidiaryMainAddress(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(b.Subsidiary), `"mainAddress":{"addr1":"Ibaizabal Bidea","city":"Zamudio","state":"Bizkaia","zip":"48170","country":{"id":"ES"}}`, "the address replaces the link")
-	assert.Equal(t, 1, f.calls["/services/rest/query/v1/suiteql"])
+	require.Len(t, f.queries, 1)
+	q := f.queries[0]
+	assert.Contains(t, q, "limit=1")
+	assert.Contains(t, q, "SELECT a.addressee, a.addr1, a.addr2, a.addr3, a.city, a.state, a.zip, a.country")
+	assert.Contains(t, q, "JOIN subsidiarymainaddress a ON a.nkey = s.mainaddress")
+	assert.Contains(t, q, "WHERE s.id = 20")
 }
 
 func TestFetchInvoiceSubsidiaryMainAddressNone(t *testing.T) {
