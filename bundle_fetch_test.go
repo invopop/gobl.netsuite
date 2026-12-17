@@ -149,14 +149,25 @@ func TestFetchInvoiceSubsidiaryMainAddress(t *testing.T) {
 	records := fetchRecords()
 	records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"federalIdNumber":"B42962936","legalName":"Syngoi",
 		"mainAddress":{"links":[{"href":"https://x/services/rest/record/v1/subsidiary/20/mainAddress","rel":"self"}]}}`
-	records["subsidiary/20/mainAddress"] = `{"links":[],"addr1":"Ibaizabal Bidea","city":"Zamudio","state":"Bizkaia","zip":"48170","country":{"id":"ES"}}`
 	f, nc := newFakeNetSuite(t, records)
+	f.query = `{"items":[{"links":[],"addr1":"Ibaizabal Bidea","city":"Zamudio","state":"Bizkaia","zip":"48170","country":"ES"}],"hasMore":false}`
 
 	b, err := netsuite.FetchInvoice(t.Context(), nc, "1")
 	require.NoError(t, err)
 
-	assert.Contains(t, string(b.Subsidiary), `"city":"Zamudio"`, "the address replaces the link")
-	assert.Equal(t, 1, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"])
+	assert.Contains(t, string(b.Subsidiary), `"mainAddress":{"addr1":"Ibaizabal Bidea","city":"Zamudio","state":"Bizkaia","zip":"48170","country":{"id":"ES"}}`, "the address replaces the link")
+	assert.Equal(t, 1, f.calls["/services/rest/query/v1/suiteql"])
+}
+
+func TestFetchInvoiceSubsidiaryMainAddressNone(t *testing.T) {
+	records := fetchRecords()
+	records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"mainAddress":{"links":[]}}`
+	f, nc := newFakeNetSuite(t, records)
+	f.query = `{"items":[],"hasMore":false}`
+
+	b, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+	require.NoError(t, err)
+	assert.Contains(t, string(b.Subsidiary), `"mainAddress":{"links":[]}`, "left as it was")
 }
 
 func TestFetchInvoiceSubsidiaryAddressAlreadyExpanded(t *testing.T) {
@@ -166,7 +177,7 @@ func TestFetchInvoiceSubsidiaryAddressAlreadyExpanded(t *testing.T) {
 
 	_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
 	require.NoError(t, err)
-	assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "not fetched again")
+	assert.Zero(t, f.calls["/services/rest/query/v1/suiteql"], "not fetched again")
 }
 
 func TestFetchInvoiceSubsidiaryWithoutAddress(t *testing.T) {
@@ -178,7 +189,7 @@ func TestFetchInvoiceSubsidiaryWithoutAddress(t *testing.T) {
 
 			_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
 			require.NoError(t, err)
-			assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "no link, nothing to fetch")
+			assert.Zero(t, f.calls["/services/rest/query/v1/suiteql"], "no link, nothing to fetch")
 		})
 	}
 }

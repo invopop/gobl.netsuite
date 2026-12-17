@@ -261,6 +261,12 @@ func (f *fetcher) get(ctx context.Context, recordType, id string, expand bool, o
 	})
 }
 
+// subsidiaryAddressQuery reads a subsidiary's main address. NetSuite's REST
+// API gives it only as a link, and its subrecord comes back empty, so it's
+// read with SuiteQL, as the address's own fields.
+const subsidiaryAddressQuery = `SELECT a.addressee, a.addr1, a.addr2, a.addr3, a.city, a.state, a.zip, a.country
+FROM subsidiary s JOIN subsidiarymainaddress a ON a.nkey = s.mainaddress WHERE s.id = %s`
+
 // expandMainAddress replaces the subsidiary's mainAddress, which NetSuite
 // gives only as a link, with the address itself, so the supplier has one
 // and rules see it in $src.
@@ -270,18 +276,46 @@ func (f *fetcher) expandMainAddress(ctx context.Context, id string, b *Bundle) e
 		return err
 	}
 	raw, ok := rec["mainAddress"]
-	if !ok || !linkOnly(raw) {
+	if !ok || !linkOnly(raw) || strings.Trim(id, "0123456789") != "" {
 		return nil
 	}
-	var addr json.RawMessage
+	var res *client.QueryResult
 	if err := f.limit(ctx, func() error {
-		return f.nc.GetSubrecord(ctx, "subsidiary", id, "mainAddress", &addr)
+		var err error
+		res, err = f.nc.Query(ctx, fmt.Sprintf(subsidiaryAddressQuery, id), 1, 0)
+		return err
 	}); err != nil {
 		return err
 	}
-	rec["mainAddress"] = addr
-	data, err := json.Marshal(rec)
+	if len(res.Items) == 0 {
+		return nil
+	}
+	var row struct {
+		Addressee string `json:"addressee"`
+		Addr1     string `json:"addr1"`
+		Addr2     string `json:"addr2"`
+		Addr3     string `json:"addr3"`
+		City      string `json:"city"`
+		State     string `json:"state"`
+		Zip       string `json:"zip"`
+		Country   string `json:"country"`
+	}
+	if err := json.Unmarshal(res.Items[0], &row); err != nil {
+		return err
+	}
+	addr := &Address{
+		Addressee: row.Addressee, Addr1: row.Addr1, Addr2: row.Addr2, Addr3: row.Addr3,
+		City: row.City, State: row.State, Zip: row.Zip,
+	}
+	if row.Country != "" {
+		addr.Country = &Ref{ID: row.Country}
+	}
+	data, err := json.Marshal(addr)
 	if err != nil {
+		return err
+	}
+	rec["mainAddress"] = data
+	if data, err = json.Marshal(rec); err != nil {
 		return err
 	}
 	b.Subsidiary = data
