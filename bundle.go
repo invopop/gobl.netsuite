@@ -288,14 +288,17 @@ func (f *fetcher) expandMainAddress(ctx context.Context, id string, b *Bundle) e
 	return nil
 }
 
-// linkOnly reports whether a subrecord holds nothing but its links.
+// linkOnly reports whether a subrecord holds its links and nothing else.
+// A null or empty one has no address to fetch.
 func linkOnly(raw json.RawMessage) bool {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return false
 	}
-	delete(fields, "links")
-	return len(fields) == 0
+	if _, ok := fields["links"]; !ok {
+		return false
+	}
+	return len(fields) == 1
 }
 
 // fetchCall is one record fetch, shared by the tasks that ask for it.

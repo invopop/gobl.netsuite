@@ -168,3 +168,17 @@ func TestFetchInvoiceSubsidiaryAddressAlreadyExpanded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "not fetched again")
 }
+
+func TestFetchInvoiceSubsidiaryWithoutAddress(t *testing.T) {
+	for name, addr := range map[string]string{"null": `null`, "empty": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			records := fetchRecords()
+			records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"mainAddress":` + addr + `}`
+			f, nc := newFakeNetSuite(t, records)
+
+			_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+			require.NoError(t, err)
+			assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "no link, nothing to fetch")
+		})
+	}
+}
