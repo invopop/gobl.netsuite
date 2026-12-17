@@ -78,6 +78,14 @@ func importBundle(cmd *cobra.Command, b *netsuite.Bundle, outFile string, opts .
 	if err := env.Calculate(); err != nil {
 		return fmt.Errorf("calculating: %w", err)
 	}
+	// Accepted differences with NetSuite's totals become the payable
+	// rounding, which needs the envelope calculated again.
+	totalsErr := res.CheckTotals()
+	if totalsErr == nil {
+		if err := env.Calculate(); err != nil {
+			return fmt.Errorf("calculating: %w", err)
+		}
+	}
 	data, err := json.Marshal(env)
 	if err != nil {
 		return err
@@ -93,8 +101,8 @@ func importBundle(cmd *cobra.Command, b *netsuite.Bundle, outFile string, opts .
 	if err := env.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("validation: %w", err))
 	}
-	if err := res.CheckTotals(); err != nil {
-		errs = append(errs, err)
+	if totalsErr != nil {
+		errs = append(errs, totalsErr)
 	}
 	for _, n := range res.Warnings {
 		cmd.PrintErrf("warning: %s: %s\n", n.Path, n.Message)

@@ -190,7 +190,7 @@
 			"due_dates": [
 				{
 					"date": "2026-10-24",
-					"amount": "1673.41",
+					"amount": "1673.42",
 					"percent": "100%"
 				}
 			],
@@ -243,7 +243,8 @@
 		},
 		"tax": "197.54",
 		"total_with_tax": "1673.41",
-		"payable": "1673.41"
+		"rounding": "0.01",
+		"payable": "1673.42"
 	},
 	"meta": {
 		"netsuite-id": "11",
