@@ -85,6 +85,14 @@ func (c *Client) GetRecord(ctx context.Context, recordType, id string, expand bo
 	return c.Get(ctx, p, q, out)
 }
 
+// GetSubrecord fetches a record's subrecord, such as a subsidiary's
+// mainAddress, which NetSuite gives only as a link even when sub-resources
+// are expanded.
+func (c *Client) GetSubrecord(ctx context.Context, recordType, id, field string, out any) error {
+	p := fmt.Sprintf("%s/%s/%s/%s", recordPath, url.PathEscape(recordType), url.PathEscape(id), url.PathEscape(field))
+	return c.Get(ctx, p, nil, out)
+}
+
 // CreateRecord creates a record of the given type from the body, which is
 // encoded as JSON, and returns the internal ID of the new record.
 func (c *Client) CreateRecord(ctx context.Context, recordType string, body any) (string, error) {

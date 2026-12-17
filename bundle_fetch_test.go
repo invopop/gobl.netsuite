@@ -144,3 +144,41 @@ func TestFetchCreditMemoPrecedingInvoices(t *testing.T) {
 	assert.Greater(t, f.maxInvoices, 1, "the preceding invoices are fetched at the same time")
 	assert.LessOrEqual(t, f.maxSeen, 3, "at most three requests at once, across all tasks")
 }
+
+func TestFetchInvoiceSubsidiaryMainAddress(t *testing.T) {
+	records := fetchRecords()
+	records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"federalIdNumber":"B42962936","legalName":"Syngoi",
+		"mainAddress":{"links":[{"href":"https://x/services/rest/record/v1/subsidiary/20/mainAddress","rel":"self"}]}}`
+	records["subsidiary/20/mainAddress"] = `{"links":[],"addr1":"Ibaizabal Bidea","city":"Zamudio","state":"Bizkaia","zip":"48170","country":{"id":"ES"}}`
+	f, nc := newFakeNetSuite(t, records)
+
+	b, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+	require.NoError(t, err)
+
+	assert.Contains(t, string(b.Subsidiary), `"city":"Zamudio"`, "the address replaces the link")
+	assert.Equal(t, 1, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"])
+}
+
+func TestFetchInvoiceSubsidiaryAddressAlreadyExpanded(t *testing.T) {
+	records := fetchRecords()
+	records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"mainAddress":{"city":"Zamudio","country":{"id":"ES"}}}`
+	f, nc := newFakeNetSuite(t, records)
+
+	_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+	require.NoError(t, err)
+	assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "not fetched again")
+}
+
+func TestFetchInvoiceSubsidiaryWithoutAddress(t *testing.T) {
+	for name, addr := range map[string]string{"null": `null`, "empty": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			records := fetchRecords()
+			records["subsidiary/20"] = `{"id":"20","currency":{"id":"2"},"mainAddress":` + addr + `}`
+			f, nc := newFakeNetSuite(t, records)
+
+			_, err := netsuite.FetchInvoice(t.Context(), nc, "1")
+			require.NoError(t, err)
+			assert.Zero(t, f.calls["/services/rest/record/v1/subsidiary/20/mainAddress"], "no link, nothing to fetch")
+		})
+	}
+}
